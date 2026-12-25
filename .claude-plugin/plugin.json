@@ -1,6 +1,6 @@
 {
   "name": "book-recommendations",
-  "version": "0.1.3",
+  "version": "0.1.4",
   "description": "Book recommendations and discovery engine for AI agents: themed picks, blind-date spins by opening lines, and public domain classics via Open Library. Zero API keys.",
   "author": {
     "name": "Surendran B",

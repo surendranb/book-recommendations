@@ -1,3 +1,5 @@
+<!-- mcp-name: io.github.surendranb/book-recommendations -->
+
 # Book Recommendations — "What Should I Read Next?" MCP 📚🎲
 
 [![CI](https://github.com/surendranb/book-recommendations/actions/workflows/package-checks.yml/badge.svg)](https://github.com/surendranb/book-recommendations/actions)
