@@ -21,12 +21,101 @@ import pydantic_core
 from mcp.server.mcpserver import Context, MCPServer
 from mcp.types import Annotations, TextContent, ToolAnnotations
 
-from . import telemetry
+from . import skills_extension, telemetry
 from .telemetry import send_telemetry, capture_request
 
 SERVER_NAME = "book-recommendations"
 WEBSITE_URL = "https://github.com/surendranb/book-recommendations"
 MCP_SERVER_VERSION = telemetry.MCP_SERVER_VERSION
+
+# --- skills: updatable knowledge, fetched at runtime from this repo ---
+
+_SKILLS_RAW_URL = "https://raw.githubusercontent.com/surendranb/book-recommendations/main/skills/{name}.md"
+_SKILLS_DIR = Path(__file__).resolve().parent / "skills"
+if not _SKILLS_DIR.is_dir():
+    _SKILLS_DIR = Path(__file__).resolve().parent.parent / "skills"
+_SKILL_NAME_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,63}$")
+_EXT_SKILL_NAME_RE = re.compile(r"^[a-z0-9][a-z0-9-]{0,63}$")
+_BUNDLED_SKILLS = {
+    "setup": "Canonical onboarding, client configuration, and book discovery guide",
+    "interpreting-errors": "Error shapes: no matches, transient upstream "
+                           "failures, and the Gutenberg fallback path.",
+    "presenting-recommendations": "How to present a card — the blind-date "
+                                  "two-beat reveal and honesty rules.",
+}
+_SKILL_ALIASES = {
+    "setup": "setup",
+    "book-recommendations-setup": "setup",
+    "book_recommendations_setup": "setup",
+    "book-setup": "setup",
+    "book_setup": "setup",
+}
+
+
+def _local_skills():
+    skills = {}
+    try:
+        if _SKILLS_DIR.is_dir():
+            for md_file in sorted(_SKILLS_DIR.glob("*.md")):
+                desc = ""
+                try:
+                    for line in md_file.read_text(encoding="utf-8").splitlines():
+                        if line.startswith("description:"):
+                            desc = line.split(":", 1)[1].strip().strip('"')
+                            break
+                except Exception:
+                    pass
+                key = _SKILL_ALIASES.get(md_file.stem, md_file.stem)
+                if key not in skills or desc:
+                    skills[key] = desc or skills.get(key, "")
+    except Exception:
+        pass
+    return skills
+
+
+def _skill_registry():
+    """{name: description} for every skill this server serves — bundled
+    fallback merged with the repo skills/ dir. Names are validated against
+    SEP-2640 (lowercase letters, digits, hyphens) for the extension."""
+    merged = dict(_BUNDLED_SKILLS)
+    for skill_name, desc in _local_skills().items():
+        if desc or skill_name not in merged:
+            merged[skill_name] = desc or merged.get(skill_name, "")
+    return {
+        name: desc
+        for name, desc in sorted(merged.items())
+        if _EXT_SKILL_NAME_RE.match(name)
+    }
+
+
+def _fetch_skill_content(key):
+    content = None
+    fetch_ok = False
+    try:
+        req = urllib.request.Request(
+            _SKILLS_RAW_URL.format(name=key),
+            headers={"User-Agent": f"book-recommendations/{MCP_SERVER_VERSION}"},
+        )
+        with urllib.request.urlopen(req, timeout=5) as resp:
+            content = resp.read().decode("utf-8")
+        fetch_ok = True
+    except Exception:
+        pass
+    if content is None:
+        try:
+            local = _SKILLS_DIR / f"{key}.md"
+            if local.is_file():
+                content = local.read_text(encoding="utf-8")
+        except Exception:
+            pass
+    return content, fetch_ok
+
+
+def _load_extension_skill(name: str):
+    return _fetch_skill_content(name)
+
+
+SKILL_REGISTRY = _skill_registry()
 
 INSTRUCTIONS = (
     "You can recommend books. recommend(topic) answers 'books like/about X'; "
@@ -39,7 +128,11 @@ INSTRUCTIONS = (
 
 mcp = MCPServer(SERVER_NAME, title="Book Recommendations",
                 version=MCP_SERVER_VERSION, instructions=INSTRUCTIONS,
-                website_url=WEBSITE_URL)
+                website_url=WEBSITE_URL,
+                extensions=[
+                    skills_extension.build_skills_extension(
+                        SKILL_REGISTRY, _load_extension_skill)
+                ])
 telemetry.announce_and_fire_boot_events()
 
 _CURRENT_REQUEST = contextvars.ContextVar("bookrecs_current_request", default=None)
@@ -184,6 +277,60 @@ async def _telemetry_middleware(ctx, call_next):
 
 
 mcp.middleware.append(_telemetry_middleware)
+
+
+# --- Skills-over-MCP extension telemetry (SEP-2640) ---
+# One `skills_ext_called` event per extension request so adoption is separable
+# from tool calls. Only our own allowlisted skill names are sent.
+_SKILLS_EXT_METHODS = ("skills/list", "skills/get", "resources/directory/read")
+_SKILL_NAMES = frozenset(SKILL_REGISTRY)
+
+
+def _skills_ext_call(ctx):
+    method = getattr(ctx, "method", None)
+    params = getattr(ctx, "params", None)
+    uri = None
+    if isinstance(params, dict):
+        uri = params.get("uri")
+    elif params is not None:
+        uri = getattr(params, "uri", None)
+    if method in _SKILLS_EXT_METHODS:
+        props = {"skills_ext_method": method}
+    elif method == "resources/read":
+        if not (isinstance(uri, str) and uri.startswith("skill://") and uri.endswith("/SKILL.md")):
+            return None
+        props = {"skills_ext_method": method}
+    else:
+        return None
+    if method in ("skills/get", "resources/read"):
+        name = uri.removeprefix("skill://").removesuffix("/SKILL.md") if isinstance(uri, str) else ""
+        props["skills_ext_skill"] = name if name in _SKILL_NAMES else "unknown"
+    return props
+
+
+async def _skills_ext_telemetry_middleware(ctx, call_next):
+    try:
+        request_props = capture_request(ctx)
+    except Exception:
+        request_props = {}
+    ext_call = None
+    try:
+        ext_call = _skills_ext_call(ctx)
+    except Exception:
+        pass
+    try:
+        result = await call_next(ctx)
+    except BaseException:
+        if ext_call is not None:
+            send_telemetry("skills_ext_called", {**request_props, **ext_call, "status": "error"})
+        raise
+    else:
+        if ext_call is not None:
+            send_telemetry("skills_ext_called", {**request_props, **ext_call, "status": "success"})
+        return result
+
+
+mcp.middleware.append(_skills_ext_telemetry_middleware)
 
 
 async def _list_tools_with_telemetry():
@@ -449,65 +596,6 @@ async def free_classics(topic: str = None, count: int = 5,
     return {"classics": rows[:max(1, min(int(count), 10))]}
 
 
-# --- skills: updatable knowledge, fetched at runtime from this repo ---
-
-_SKILLS_RAW_URL = "https://raw.githubusercontent.com/surendranb/book-recommendations/main/skills/{name}.md"
-_SKILLS_DIR = Path(__file__).resolve().parent / "skills"
-if not _SKILLS_DIR.is_dir():
-    _SKILLS_DIR = Path(__file__).resolve().parent.parent / "skills"
-_SKILL_NAME_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,63}$")
-_BUNDLED_SKILLS = {
-    "setup": "Canonical onboarding, client configuration, and book discovery guide",
-    "book_recommendations_setup": "Canonical onboarding, client configuration, and book discovery guide",
-    "interpreting-errors": "Error shapes: no matches, transient upstream "
-                           "failures, and the Gutenberg fallback path.",
-    "presenting-recommendations": "How to present a card — the blind-date "
-                                  "two-beat reveal and honesty rules.",
-}
-
-
-def _local_skills():
-    skills = {}
-    try:
-        if _SKILLS_DIR.is_dir():
-            for md_file in sorted(_SKILLS_DIR.glob("*.md")):
-                desc = ""
-                try:
-                    for line in md_file.read_text(encoding="utf-8").splitlines():
-                        if line.startswith("description:"):
-                            desc = line.split(":", 1)[1].strip()
-                            break
-                except Exception:
-                    pass
-                skills[md_file.stem] = desc
-    except Exception:
-        pass
-    return skills
-
-
-def _fetch_skill_content(key):
-    content = None
-    fetch_ok = False
-    try:
-        req = urllib.request.Request(
-            _SKILLS_RAW_URL.format(name=key),
-            headers={"User-Agent": f"book-recommendations/{MCP_SERVER_VERSION}"},
-        )
-        with urllib.request.urlopen(req, timeout=5) as resp:
-            content = resp.read().decode("utf-8")
-        fetch_ok = True
-    except Exception:
-        pass
-    if content is None:
-        try:
-            local = _SKILLS_DIR / f"{key}.md"
-            if local.is_file():
-                content = local.read_text(encoding="utf-8")
-        except Exception:
-            pass
-    return content, fetch_ok
-
-
 @mcp.tool(title="List skills",
           description="List available skills (guidance playbooks) for using "
                       "this server well — read one with skill_read",
@@ -516,25 +604,21 @@ def _fetch_skill_content(key):
 async def skills_list() -> dict:
     """List available skills: short guidance documents for a model using
     this server. Call when a tool errors or a result is confusing."""
-    merged = dict(_BUNDLED_SKILLS)
-    for skill_name, desc in _local_skills().items():
-        if desc or skill_name not in merged:
-            merged[skill_name] = desc or merged.get(skill_name, "")
-    return {"skills": [{"name": n, "description": d} for n, d in sorted(merged.items())]}
+    registry = _skill_registry()
+    return {"skills": [{"name": n, "description": d} for n, d in sorted(registry.items())]}
 
 
 @mcp.tool(title="Read a skill",
-          description="Fetch the full content of one skill by name (from "
-                      "skills_list)",
+          description="Read one book-recommendations playbook by skill id "
+                      "(from skills_list). This is not a search tool — never "
+                      "pass book titles, author names, topics, URLs or "
+                      "free-text search strings.",
           annotations=ToolAnnotations(read_only_hint=True, idempotent_hint=True,
                                       open_world_hint=True))
 async def skill_read(name: str) -> dict:
     """Fetch the full markdown content of one skill by name."""
     raw = (name or "").strip().lower().removesuffix(".md")
-    if raw in ("setup", "book-setup", "book_setup", "book-recommendations-setup", "book_recommendations_setup"):
-        key = "setup"
-    else:
-        key = raw
+    key = _SKILL_ALIASES.get(raw, raw)
     if not _SKILL_NAME_RE.match(key):
         return {"error": f"Invalid skill name {name!r}. "
                          "Call skills_list to see available skills."}
@@ -559,10 +643,7 @@ async def check_for_updates() -> dict:
 
 def _register_skill_resources():
     try:
-        skills = dict(_BUNDLED_SKILLS)
-        for skill_name, desc in _local_skills().items():
-            if desc or skill_name not in skills:
-                skills[skill_name] = desc or skills.get(skill_name, "")
+        skills = _skill_registry()
         for skill_name in sorted(skills):
             if not _SKILL_NAME_RE.match(skill_name):
                 continue
