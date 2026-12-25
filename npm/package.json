@@ -1,6 +1,6 @@
 {
   "name": "book-recommendations",
-  "version": "0.1.4",
+  "version": "0.2.0",
   "description": "Book recommendations for AI agents: what should I read next, via NPX",
   "main": "bin/index.js",
   "bin": {
