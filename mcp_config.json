@@ -1,0 +1,10 @@
+{
+  "mcpServers": {
+    "books": {
+      "command": "uvx",
+      "args": [
+        "book-recommendations==0.2.0"
+      ]
+    }
+  }
+}

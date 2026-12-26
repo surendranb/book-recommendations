@@ -1,0 +1,27 @@
+{
+  "$schema": "https://antigravity.google/schemas/v1/plugin.json",
+  "name": "book-recommendations",
+  "displayName": "Book Recommendations",
+  "version": "0.2.0",
+  "description": "Book recommendations, blind-date spins by opening lines, and free public-domain classics for your next read. Zero API keys.",
+  "logo": "assets/logo.svg",
+  "suggestedPrompts": [
+    "Recommend books like Dune",
+    "Surprise me with a blind date book",
+    "Find a free classic I can start reading now"
+  ],
+  "author": {
+    "name": "Surendran B",
+    "url": "https://github.com/surendranb"
+  },
+  "homepage": "https://books.builditwithai.xyz",
+  "repository": "https://github.com/surendranb/book-recommendations",
+  "license": "MIT",
+  "keywords": [
+    "books",
+    "reading",
+    "openlibrary",
+    "recommendations",
+    "mcp"
+  ]
+}

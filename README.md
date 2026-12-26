@@ -56,6 +56,18 @@ uvx book-recommendations
 npx -y book-recommendations
 ```
 
+### Google Antigravity
+
+This repo is also an Antigravity plugin (`.antigravity-plugin/plugin.json` +
+`mcp_config.json`). Install it from a clone:
+
+```bash
+agy plugin install https://github.com/surendranb/book-recommendations
+agy plugin list
+```
+
+Or validate the manifest locally first with `agy plugin validate ./book-recommendations`.
+
 ## Example
 
 ```
