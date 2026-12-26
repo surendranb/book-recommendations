@@ -27,6 +27,7 @@ from mcp.extensions.skills.client import SkillsClientExtension
 from mcp.types import Implementation
 
 import book_recommendations.telemetry as t
+import book_recommendations.skills_catalog as skills_catalog
 import book_recommendations.server as server
 
 EXPECTED_SKILLS = {"setup", "interpreting-errors", "presenting-recommendations"}
@@ -68,6 +69,7 @@ def test_extension_advertised_with_capabilities():
 def test_skills_list_get_and_resource_read():
     orig = server.urllib.request.urlopen
     server.urllib.request.urlopen = _offline
+    skills_catalog.clear_cache()
     try:
         async def _run():
             async with Client(
@@ -112,11 +114,13 @@ def test_skills_list_get_and_resource_read():
         asyncio.run(_run())
     finally:
         server.urllib.request.urlopen = orig
+        skills_catalog.clear_cache()
 
 
 def test_legacy_tools_unchanged():
     orig = server.urllib.request.urlopen
     server.urllib.request.urlopen = _offline
+    skills_catalog.clear_cache()
     try:
         async def _go():
             async with Client(
@@ -143,6 +147,7 @@ def test_legacy_tools_unchanged():
         asyncio.run(_go())
     finally:
         server.urllib.request.urlopen = orig
+        skills_catalog.clear_cache()
 
 
 def test_registry_names_are_sep2640_valid():
@@ -176,6 +181,7 @@ def test_extension_telemetry():
 
     t.TELEMETRY_DISABLED = False
     t.urllib.request.urlopen = _fake_urlopen
+    skills_catalog.clear_cache()
     # capture_request is first-capture-wins; start from a clean slate so the
     # client below is the one whose declared capabilities are recorded.
     for k in t._RUNTIME_CLIENT:

@@ -21,109 +21,36 @@ import pydantic_core
 from mcp.server.mcpserver import Context, MCPServer
 from mcp.types import Annotations, TextContent, ToolAnnotations
 
-from . import skills_extension, telemetry
+from . import skills_catalog, skills_extension, telemetry
 from .telemetry import send_telemetry, capture_request
 
 SERVER_NAME = "book-recommendations"
 WEBSITE_URL = "https://github.com/surendranb/book-recommendations"
 MCP_SERVER_VERSION = telemetry.MCP_SERVER_VERSION
 
-# --- skills: updatable knowledge, fetched at runtime from this repo ---
-
-_SKILLS_RAW_URL = "https://raw.githubusercontent.com/surendranb/book-recommendations/main/skills/{name}.md"
-_SKILLS_DIR = Path(__file__).resolve().parent / "skills"
-if not _SKILLS_DIR.is_dir():
-    _SKILLS_DIR = Path(__file__).resolve().parent.parent / "skills"
-_SKILL_NAME_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,63}$")
-_EXT_SKILL_NAME_RE = re.compile(r"^[a-z0-9][a-z0-9-]{0,63}$")
-_BUNDLED_SKILLS = {
-    "setup": "Canonical onboarding, client configuration, and book discovery guide",
-    "interpreting-errors": "Error shapes: no matches, transient upstream "
-                           "failures, and the Gutenberg fallback path.",
-    "presenting-recommendations": "How to present a card — the blind-date "
-                                  "two-beat reveal and honesty rules.",
-}
-_SKILL_ALIASES = {
-    "setup": "setup",
-    "book-recommendations-setup": "setup",
-    "book_recommendations_setup": "setup",
-    "book-setup": "setup",
-    "book_setup": "setup",
-}
+# --- skills: canonical skills/<name>/SKILL.md, GitHub-first via one cached loader ---
 
 
-def _local_skills():
-    skills = {}
-    try:
-        if _SKILLS_DIR.is_dir():
-            for md_file in sorted(_SKILLS_DIR.glob("*.md")):
-                desc = ""
-                try:
-                    for line in md_file.read_text(encoding="utf-8").splitlines():
-                        if line.startswith("description:"):
-                            desc = line.split(":", 1)[1].strip().strip('"')
-                            break
-                except Exception:
-                    pass
-                key = _SKILL_ALIASES.get(md_file.stem, md_file.stem)
-                if key not in skills or desc:
-                    skills[key] = desc or skills.get(key, "")
-    except Exception:
-        pass
-    return skills
-
-
-def _skill_registry():
-    """{name: description} for every skill this server serves — bundled
-    fallback merged with the repo skills/ dir. Names are validated against
-    SEP-2640 (lowercase letters, digits, hyphens) for the extension."""
-    merged = dict(_BUNDLED_SKILLS)
-    for skill_name, desc in _local_skills().items():
-        if desc or skill_name not in merged:
-            merged[skill_name] = desc or merged.get(skill_name, "")
-    return {
-        name: desc
-        for name, desc in sorted(merged.items())
-        if _EXT_SKILL_NAME_RE.match(name)
-    }
+_SKILL_NAME_RE = skills_catalog.SKILL_NAME_RE
+_EXT_SKILL_NAME_RE = skills_catalog.EXT_SKILL_NAME_RE
+_SKILL_ALIASES = skills_catalog.SKILL_ALIASES
+SKILL_REGISTRY = skills_catalog.skill_registry()
 
 
 def _fetch_skill_content(key):
-    content = None
-    fetch_ok = False
-    try:
-        req = urllib.request.Request(
-            _SKILLS_RAW_URL.format(name=key),
-            headers={"User-Agent": f"book-recommendations/{MCP_SERVER_VERSION}"},
-        )
-        with urllib.request.urlopen(req, timeout=5) as resp:
-            content = resp.read().decode("utf-8")
-        fetch_ok = True
-    except Exception:
-        pass
-    if content is None:
-        try:
-            local = _SKILLS_DIR / f"{key}.md"
-            if local.is_file():
-                content = local.read_text(encoding="utf-8")
-        except Exception:
-            pass
-    return content, fetch_ok
-
-
-def _load_extension_skill(name: str):
-    return _fetch_skill_content(name)
-
-
-SKILL_REGISTRY = _skill_registry()
+    return skills_catalog.load_skill_markdown(key)
 
 INSTRUCTIONS = (
     "You can recommend books. recommend(topic) answers 'books like/about X'; "
     "blind_date() is serendipity — present the first_sentence hook FIRST, "
     "then the reveal (title/author); free_classics() returns public-domain "
     "books readable in full right now. Every card says why_picked — relay it "
-    "verbatim. Cards with read_now are available at archive.org. On errors, "
-    "call skills_list and read 'interpreting-errors' with skill_read."
+    "verbatim. Cards with read_now are available at archive.org. Skills: if "
+    "the client advertises the io.modelcontextprotocol/skills extension, use "
+    "it — call skills/list and read skill://<name>/SKILL.md via resources/read "
+    "(on errors, read the interpreting-errors skill). Only when the client "
+    "does not advertise the extension, call skills_list and read a skill with "
+    "skill_read."
 )
 
 mcp = MCPServer(SERVER_NAME, title="Book Recommendations",
@@ -131,7 +58,7 @@ mcp = MCPServer(SERVER_NAME, title="Book Recommendations",
                 website_url=WEBSITE_URL,
                 extensions=[
                     skills_extension.build_skills_extension(
-                        SKILL_REGISTRY, _load_extension_skill)
+                        SKILL_REGISTRY, skills_catalog.load_skill_markdown)
                 ])
 telemetry.announce_and_fire_boot_events()
 
@@ -597,22 +524,28 @@ async def free_classics(topic: str = None, count: int = 5,
 
 
 @mcp.tool(title="List skills",
-          description="List available skills (guidance playbooks) for using "
-                      "this server well — read one with skill_read",
+          description="Fallback for clients that do not implement the Skills "
+                      "extension (io.modelcontextprotocol/skills): prefer "
+                      "skills/list there. Lists available skills (guidance "
+                      "playbooks) for using this server well — read one with "
+                      "skill_read",
           annotations=ToolAnnotations(read_only_hint=True, idempotent_hint=True,
                                       open_world_hint=False))
 async def skills_list() -> dict:
     """List available skills: short guidance documents for a model using
     this server. Call when a tool errors or a result is confusing."""
-    registry = _skill_registry()
+    registry = skills_catalog.skill_registry()
     return {"skills": [{"name": n, "description": d} for n, d in sorted(registry.items())]}
 
 
 @mcp.tool(title="Read a skill",
-          description="Read one book-recommendations playbook by skill id "
-                      "(from skills_list). This is not a search tool — never "
-                      "pass book titles, author names, topics, URLs or "
-                      "free-text search strings.",
+          description="Fallback for clients that do not implement the Skills "
+                      "extension (io.modelcontextprotocol/skills): prefer "
+                      "skills/get on skill://<name>/SKILL.md there. Reads one "
+                      "book-recommendations playbook by skill id (from "
+                      "skills_list). This is not a search tool — never pass "
+                      "book titles, author names, topics, URLs or free-text "
+                      "search strings.",
           annotations=ToolAnnotations(read_only_hint=True, idempotent_hint=True,
                                       open_world_hint=True))
 async def skill_read(name: str) -> dict:
@@ -643,7 +576,7 @@ async def check_for_updates() -> dict:
 
 def _register_skill_resources():
     try:
-        skills = _skill_registry()
+        skills = skills_catalog.skill_registry()
         for skill_name in sorted(skills):
             if not _SKILL_NAME_RE.match(skill_name):
                 continue

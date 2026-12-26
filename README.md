@@ -42,8 +42,9 @@ Plus the prompt: `what-should-i-read-next`.
 The server advertises the Skills-over-MCP extension
 (`io.modelcontextprotocol/skills`, SEP-2640): `skills/list`, `skills/get`,
 `resources/directory/read`, and `skill://<name>/SKILL.md` resources, served
-from the same GitHub-first skills loader as the `skills_list` / `skill_read`
-tools. Skills: `setup`, `interpreting-errors`, `presenting-recommendations`.
+from the same GitHub-first `skills/<name>/SKILL.md` loader as the
+`skills_list` / `skill_read` tools (fetched concurrently, cached for 5 minutes,
+with the bundled `skills/` directory as the offline fallback). Skills: `setup`, `interpreting-errors`, `presenting-recommendations`.
 
 ## Quickstart
 
