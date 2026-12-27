@@ -2,7 +2,7 @@
   "$schema": "https://antigravity.google/schemas/v1/plugin.json",
   "name": "book-recommendations",
   "displayName": "Book Recommendations",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "description": "Book recommendations, blind-date spins by opening lines, and free public-domain classics for your next read. Zero API keys.",
   "logo": "assets/logo.svg",
   "suggestedPrompts": [
