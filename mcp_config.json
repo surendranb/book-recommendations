@@ -3,7 +3,7 @@
     "books": {
       "command": "uvx",
       "args": [
-        "book-recommendations==0.2.0"
+        "book-recommendations==0.2.1"
       ]
     }
   }
